@@ -518,6 +518,7 @@ function App() {
   const totalKcal = dayFoods.reduce((total, food) => total + (food.nutrition.kcal ?? 0), 0)
   const hasUnknownKcal = dayFoods.some((food) => food.nutrition.kcal === undefined)
   const progressWidth = calorieGoal > 0 ? Math.min(100, (totalKcal / calorieGoal) * 100) : 0
+  const isCalorieGoalExceeded = calorieGoal > 0 && totalKcal > calorieGoal
   const monthLabel = new Intl.DateTimeFormat('es-ES', { month: 'long' }).format(selectedDateObject)
   const weekdayLabel = new Intl.DateTimeFormat('es-ES', { weekday: 'long' }).format(selectedDateObject)
   const previousLabel = parseDateKey(previousDate)
@@ -560,14 +561,17 @@ function App() {
         </strong>
 
         <div
-          className="progress-track"
+          className={`progress-track`}
           role="progressbar"
           aria-label="Calorías consumidas"
           aria-valuemin={0}
           aria-valuemax={calorieGoal > 0 ? calorieGoal : undefined}
           aria-valuenow={Math.round(totalKcal)}
         >
-          <div className="progress-fill" style={{ width: `${progressWidth}%` }} />
+          <div
+            className={`progress-fill${isCalorieGoalExceeded ? ' progress-fill-exceeded' : ''}`}
+            style={{ width: `${progressWidth}%` }}
+          />
         </div>
 
         <input

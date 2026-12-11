@@ -497,6 +497,10 @@
   transition: width 220ms ease;
 }
 
+.progress-fill.progress-fill-exceeded {
+  background: #d84c4c;
+}
+
 .calorie-goal {
   width: 76px;
   border: 0;
