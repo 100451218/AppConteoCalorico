@@ -1,4 +1,5 @@
-import { FormEvent, useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
 import './App.css'
 
 type FoodEntry = {
@@ -6,6 +7,7 @@ type FoodEntry = {
   name: string
   quantity: number
   unit: string
+  eatenAt?: string
   nutrition: {
     kcal?: number
     protein?: number
@@ -17,6 +19,7 @@ type FoodEntry = {
 }
 
 const STORAGE_KEY = 'conteo-calorico-foods'
+const GOAL_KEY = 'conteo-calorico-goal'
 
 const emptyForm = {
   name: '',
@@ -34,21 +37,45 @@ function formatNumber(value: number) {
   return Number.isInteger(value) ? String(value) : String(value).replace('.', ',')
 }
 
+function toDateKey(date: Date) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function parseDateKey(dateKey: string) {
+  const [year, month, day] = dateKey.split('-').map(Number)
+  return new Date(year, month - 1, day)
+}
+
+function shiftDate(dateKey: string, offset: number) {
+  const date = parseDateKey(dateKey)
+  date.setDate(date.getDate() + offset)
+  return toDateKey(date)
+}
+
+function loadFoods(): FoodEntry[] {
+  const savedFoods = localStorage.getItem(STORAGE_KEY)
+  if (!savedFoods) return []
+
+  try {
+    const parsed = JSON.parse(savedFoods) as FoodEntry[]
+    const today = toDateKey(new Date())
+    return parsed.map((food) => ({ ...food, eatenAt: food.eatenAt ?? today }))
+  } catch {
+    localStorage.removeItem(STORAGE_KEY)
+    return []
+  }
+}
+
 function App() {
-  const [foods, setFoods] = useState<FoodEntry[]>([])
+  const [foods, setFoods] = useState<FoodEntry[]>(loadFoods)
+  const [selectedDate, setSelectedDate] = useState(() => toDateKey(new Date()))
+  const [calorieGoal, setCalorieGoal] = useState(() => Number(localStorage.getItem(GOAL_KEY)) || 2000)
+  const calendarInputRef = useRef<HTMLInputElement>(null)
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [form, setForm] = useState(emptyForm)
-
-  useEffect(() => {
-    const savedFoods = localStorage.getItem(STORAGE_KEY)
-    if (!savedFoods) return
-
-    try {
-      setFoods(JSON.parse(savedFoods) as FoodEntry[])
-    } catch {
-      localStorage.removeItem(STORAGE_KEY)
-    }
-  }, [])
 
   useEffect(() => {
     if (!isDialogOpen) return
@@ -92,6 +119,7 @@ function App() {
 
     const newFood: FoodEntry = {
       id: crypto.randomUUID(),
+      eatenAt: selectedDate,
       name: form.name.trim(),
       quantity,
       unit: form.unit.trim() || 'Unidad',
@@ -125,15 +153,106 @@ function App() {
       .join(' · ') 
   }
 
+  const updateCalorieGoal = (value: string) => {
+    const nextGoal = Number(value)
+    if (!Number.isFinite(nextGoal) || nextGoal < 0) return
+
+    setCalorieGoal(nextGoal)
+    localStorage.setItem(GOAL_KEY, String(nextGoal))
+  }
+
+  const selectedDateObject = parseDateKey(selectedDate)
+  const previousDate = shiftDate(selectedDate, -1)
+  const nextDate = shiftDate(selectedDate, 1)
+  const dayFoods = foods.filter((food) => food.eatenAt === selectedDate)
+  const totalKcal = dayFoods.reduce((total, food) => total + (food.nutrition.kcal ?? 0), 0)
+  const hasUnknownKcal = dayFoods.some((food) => food.nutrition.kcal === undefined)
+  const progressWidth = calorieGoal > 0 ? Math.min(100, (totalKcal / calorieGoal) * 100) : 0
+  const monthLabel = new Intl.DateTimeFormat('es-ES', { month: 'long' }).format(selectedDateObject)
+  const weekdayLabel = new Intl.DateTimeFormat('es-ES', { weekday: 'long' }).format(selectedDateObject)
+  const previousLabel = parseDateKey(previousDate)
+  const nextLabel = parseDateKey(nextDate)
+
+  const openCalendar = () => {
+    const input = calendarInputRef.current
+    if (!input) return
+
+    if (typeof input.showPicker === 'function') {
+      input.showPicker()
+    } else {
+      input.click()
+    }
+  }
+
   return (
     <main className="app-shell">
-      <header className="app-header">
-        <h1>Mis alimentos</h1>
-        <p>{foods.length === 0 ? 'Aún no has añadido ningún alimento' : `${foods.length} ${foods.length === 1 ? 'alimento añadido' : 'alimentos añadidos'}`}</p>
-      </header>
+
+      <section className="calorie-section" aria-label="Conteo calórico del día">
+        <strong className="calorie-consumed">
+          {formatNumber(totalKcal)}{hasUnknownKcal ? ' ?' : ''}
+        </strong>
+
+        <div
+          className="progress-track"
+          role="progressbar"
+          aria-label="Calorías consumidas"
+          aria-valuemin={0}
+          aria-valuemax={calorieGoal > 0 ? calorieGoal : undefined}
+          aria-valuenow={Math.round(totalKcal)}
+        >
+          <div className="progress-fill" style={{ width: `${progressWidth}%` }} />
+        </div>
+
+        <input
+          className="calorie-goal"
+          type="number"
+          inputMode="numeric"
+          min="0"
+          step="1"
+          value={calorieGoal}
+          onChange={(event) => updateCalorieGoal(event.target.value)}
+          aria-label="Cantidad objetivo de calorías"
+        />
+      </section>
+
+      <section className="date-section" aria-label="Selector de día">
+        <p className="month-label">{monthLabel}</p>
+
+        <input
+          ref={calendarInputRef}
+          className="calendar-input"
+          type="date"
+          value={selectedDate}
+          onChange={(event) => event.target.value && setSelectedDate(event.target.value)}
+          aria-label="Seleccionar día en el calendario"
+        />
+
+        <div className="day-navigation">
+          <button className="day-arrow" type="button" onClick={() => setSelectedDate(previousDate)} aria-label="Día anterior">
+            ‹
+          </button>
+
+          <button className="side-day previous-day" type="button" onClick={() => setSelectedDate(previousDate)}>
+            {previousLabel.getDate()}
+          </button>
+
+          <button className="current-day" type="button" onClick={openCalendar}>
+            <strong>{selectedDateObject.getDate()}</strong>
+            <span>{weekdayLabel}</span>
+          </button>
+
+          <button className="side-day next-day" type="button" onClick={() => setSelectedDate(nextDate)}>
+            {nextLabel.getDate()}
+          </button>
+
+          <button className="day-arrow" type="button" onClick={() => setSelectedDate(nextDate)} aria-label="Día siguiente">
+            ›
+          </button>
+        </div>
+      </section>
 
       <section className="food-list" aria-label="Lista de alimentos">
-        {foods.map((food) => (
+        {dayFoods.map((food) => (
           <article className="food-card" key={food.id}>
             <div className="food-card-main">
               <div>
