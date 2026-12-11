@@ -2,23 +2,36 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import './App.css'
 
+type NutritionValues = {
+  kcal?: number
+  protein?: number
+  fiber?: number
+  salt?: number
+  carbohydrates?: number
+  fat?: number
+}
+
+type FoodTemplate = {
+  id: string
+  name: string
+  normalizedName: string
+  baseQuantity: number
+  baseUnit: string
+  nutrition: NutritionValues
+  updatedAt: string
+}
+
 type FoodEntry = {
   id: string
   name: string
   quantity: number
   unit: string
   eatenAt?: string
-  nutrition: {
-    kcal?: number
-    protein?: number
-    fiber?: number
-    salt?: number
-    carbohydrates?: number
-    fat?: number
-  }
+  nutrition: NutritionValues
 }
 
 const STORAGE_KEY = 'conteo-calorico-foods'
+const TEMPLATE_KEY = 'conteo-calorico-food-templates'
 const GOAL_KEY = 'conteo-calorico-goal'
 
 const emptyForm = {
@@ -35,6 +48,22 @@ const emptyForm = {
 
 function formatNumber(value: number) {
   return Number.isInteger(value) ? String(value) : String(value).replace('.', ',')
+}
+
+function normalizeName(value: string) {
+  return value.trim().toLocaleLowerCase('es').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+}
+
+function scaleNutrition(nutrition: NutritionValues, ratio: number): NutritionValues {
+  const scale = (value?: number) => value === undefined ? undefined : Number((value * ratio).toFixed(2))
+  return {
+    kcal: scale(nutrition.kcal),
+    protein: scale(nutrition.protein),
+    fiber: scale(nutrition.fiber),
+    salt: scale(nutrition.salt),
+    carbohydrates: scale(nutrition.carbohydrates),
+    fat: scale(nutrition.fat),
+  }
 }
 
 function toDateKey(date: Date) {
@@ -69,8 +98,22 @@ function loadFoods(): FoodEntry[] {
   }
 }
 
+function loadTemplates(): FoodTemplate[] {
+  const savedTemplates = localStorage.getItem(TEMPLATE_KEY)
+  if (!savedTemplates) return []
+
+  try {
+    return JSON.parse(savedTemplates) as FoodTemplate[]
+  } catch {
+    localStorage.removeItem(TEMPLATE_KEY)
+    return []
+  }
+}
+
 function App() {
   const [foods, setFoods] = useState<FoodEntry[]>(loadFoods)
+  const [templates, setTemplates] = useState<FoodTemplate[]>(loadTemplates)
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null)
   const [selectedDate, setSelectedDate] = useState(() => toDateKey(new Date()))
   const [calorieGoal, setCalorieGoal] = useState(() => Number(localStorage.getItem(GOAL_KEY)) || 2000)
   const calendarInputRef = useRef<HTMLInputElement>(null)
@@ -94,11 +137,37 @@ function App() {
   }
 
   const updateField = (field: keyof typeof emptyForm, value: string) => {
+    if (field === 'name') {
+      setSelectedTemplateId(null)
+    }
+
+    if (field === 'quantity' && selectedTemplateId) {
+      const template = templates.find((item) => item.id === selectedTemplateId)
+      const quantity = Number(value)
+
+      if (template && Number.isFinite(quantity) && quantity > 0 && template.baseUnit === form.unit.trim()) {
+        const ratio = quantity / template.baseQuantity
+        const scaled = scaleNutrition(template.nutrition, ratio)
+        setForm((current) => ({
+          ...current,
+          quantity: value,
+          kcal: scaled.kcal === undefined ? '' : String(scaled.kcal),
+          protein: scaled.protein === undefined ? '' : String(scaled.protein),
+          fiber: scaled.fiber === undefined ? '' : String(scaled.fiber),
+          salt: scaled.salt === undefined ? '' : String(scaled.salt),
+          carbohydrates: scaled.carbohydrates === undefined ? '' : String(scaled.carbohydrates),
+          fat: scaled.fat === undefined ? '' : String(scaled.fat),
+        }))
+        return
+      }
+    }
+
     setForm((current) => ({ ...current, [field]: value }))
   }
 
   const openDialog = () => {
     setForm(emptyForm)
+    setSelectedTemplateId(null)
     setIsDialogOpen(true)
   }
 
@@ -133,6 +202,25 @@ function App() {
       },
     }
 
+    const existingTemplate = templates.find((template) =>
+      template.normalizedName === normalizeName(form.name),
+    )
+
+    if (!selectedTemplateId && !existingTemplate) {
+      const template: FoodTemplate = {
+        id: crypto.randomUUID(),
+        name: form.name.trim(),
+        normalizedName: normalizeName(form.name),
+        baseQuantity: quantity,
+        baseUnit: form.unit.trim() || 'Unidad',
+        nutrition: newFood.nutrition,
+        updatedAt: new Date().toISOString(),
+      }
+      const nextTemplates = [template, ...templates]
+      setTemplates(nextTemplates)
+      localStorage.setItem(TEMPLATE_KEY, JSON.stringify(nextTemplates))
+    }
+
     saveFoods([newFood, ...foods])
     closeDialog()
   }
@@ -161,6 +249,25 @@ function App() {
     localStorage.setItem(GOAL_KEY, String(nextGoal))
   }
 
+  const selectTemplate = (template: FoodTemplate) => {
+    setSelectedTemplateId(template.id)
+    const quantity = template.baseQuantity
+    const scaled = scaleNutrition(template.nutrition, 1)
+
+    setForm((current) => ({
+      ...current,
+      name: template.name,
+      quantity: String(quantity),
+      unit: template.baseUnit,
+      kcal: scaled.kcal === undefined ? '' : String(scaled.kcal),
+      protein: scaled.protein === undefined ? '' : String(scaled.protein),
+      fiber: scaled.fiber === undefined ? '' : String(scaled.fiber),
+      salt: scaled.salt === undefined ? '' : String(scaled.salt),
+      carbohydrates: scaled.carbohydrates === undefined ? '' : String(scaled.carbohydrates),
+      fat: scaled.fat === undefined ? '' : String(scaled.fat),
+    }))
+  }
+
   const selectedDateObject = parseDateKey(selectedDate)
   const previousDate = shiftDate(selectedDate, -1)
   const nextDate = shiftDate(selectedDate, 1)
@@ -172,6 +279,18 @@ function App() {
   const weekdayLabel = new Intl.DateTimeFormat('es-ES', { weekday: 'long' }).format(selectedDateObject)
   const previousLabel = parseDateKey(previousDate)
   const nextLabel = parseDateKey(nextDate)
+  const nameQuery = normalizeName(form.name)
+  const suggestions = nameQuery
+    ? templates
+        .filter((template) => template.normalizedName.includes(nameQuery))
+        .sort((a, b) => {
+          const aExact = a.normalizedName === nameQuery
+          const bExact = b.normalizedName === nameQuery
+          if (aExact !== bExact) return aExact ? -1 : 1
+          return b.updatedAt.localeCompare(a.updatedAt)
+        })
+        .slice(0, 6)
+    : []
 
   const openCalendar = () => {
     const input = calendarInputRef.current
@@ -296,17 +415,38 @@ function App() {
             </div>
 
             <form onSubmit={handleSubmit}>
-              <label className="field field-full">
-                <span>Nombre</span>
-                <input
-                  autoFocus
-                  type="text"
-                  value={form.name}
-                  onChange={(event) => updateField('name', event.target.value)}
-                  placeholder="Ej. Macarrones con tomate"
-                  required
-                />
-              </label>
+              <div className="name-field-wrap">
+                <label className="field field-full">
+                  <span>Nombre</span>
+                  <input
+                    className={selectedTemplateId ? 'template-name-input' : ''}
+                    autoFocus
+                    type="text"
+                    value={form.name}
+                    onChange={(event) => updateField('name', event.target.value)}
+                    placeholder="Ej. Macarrones con tomate"
+                    required
+                    autoComplete="off"
+                  />
+                </label>
+
+                {!selectedTemplateId && suggestions.length > 0 && (
+                  <div className="name-suggestions" role="listbox" aria-label="Sugerencias de alimentos">
+                    {suggestions.map((template) => (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected="false"
+                        key={template.id}
+                        onClick={() => selectTemplate(template)}
+                      >
+                        <strong>{template.name}</strong>
+                        <span>{template.baseQuantity} {template.baseUnit}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               <div className="quantity-row">
                 <label className="field">
