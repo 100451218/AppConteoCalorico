@@ -21,12 +21,16 @@ type FoodTemplate = {
   updatedAt: string
 }
 
+type NutritionField = 'kcal' | 'protein' | 'fiber' | 'salt' | 'carbohydrates' | 'fat'
+
 type FoodEntry = {
   id: string
   name: string
   quantity: number
   unit: string
   eatenAt?: string
+  templateId?: string
+  overriddenNutrition?: Partial<Record<NutritionField, number>>
   nutrition: NutritionValues
 }
 
@@ -90,8 +94,19 @@ function loadFoods(): FoodEntry[] {
 
   try {
     const parsed = JSON.parse(savedFoods) as FoodEntry[]
+    const templates = loadTemplates()
     const today = toDateKey(new Date())
-    return parsed.map((food) => ({ ...food, eatenAt: food.eatenAt ?? today }))
+    return parsed.map((food) => {
+      const linkedTemplate = templates.find((template) =>
+        template.normalizedName === normalizeName(food.name)
+        && normalizeName(template.baseUnit) === normalizeName(food.unit),
+      )
+      return {
+        ...food,
+        eatenAt: food.eatenAt ?? today,
+        templateId: food.templateId ?? linkedTemplate?.id,
+      }
+    })
   } catch {
     localStorage.removeItem(STORAGE_KEY)
     return []
@@ -116,6 +131,11 @@ function App() {
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null)
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null)
   const [showNameSuggestions, setShowNameSuggestions] = useState(false)
+  const [isTemplatesOpen, setIsTemplatesOpen] = useState(false)
+  const [templateEditingId, setTemplateEditingId] = useState<string | null>(null)
+  const [templateSearch, setTemplateSearch] = useState('')
+  const [loadedNutritionFields, setLoadedNutritionFields] = useState<Set<NutritionField>>(new Set())
+  const [manualNutritionFields, setManualNutritionFields] = useState<Set<NutritionField>>(new Set())
   const [selectedDate, setSelectedDate] = useState(() => toDateKey(new Date()))
   const [calorieGoal, setCalorieGoal] = useState(() => Number(localStorage.getItem(GOAL_KEY)) || 2000)
   const calendarInputRef = useRef<HTMLInputElement>(null)
@@ -156,6 +176,10 @@ function App() {
 
       if (matchingTemplate) {
         setSelectedTemplateId(matchingTemplate.id)
+        setLoadedNutritionFields(new Set(Object.entries(matchingTemplate.nutrition)
+          .filter(([, value]) => value !== undefined)
+          .map(([key]) => key as NutritionField)))
+        setManualNutritionFields(new Set())
         setForm((current) => ({
           ...current,
           unit,
@@ -169,6 +193,8 @@ function App() {
         }))
       } else {
         setSelectedTemplateId(null)
+        setLoadedNutritionFields(new Set())
+        setManualNutritionFields(new Set())
         setForm((current) => ({
           ...current,
           unit,
@@ -197,12 +223,12 @@ function App() {
         setForm((current) => ({
           ...current,
           quantity: value,
-          kcal: scaled.kcal === undefined ? '' : String(scaled.kcal),
-          protein: scaled.protein === undefined ? '' : String(scaled.protein),
-          fiber: scaled.fiber === undefined ? '' : String(scaled.fiber),
-          salt: scaled.salt === undefined ? '' : String(scaled.salt),
-          carbohydrates: scaled.carbohydrates === undefined ? '' : String(scaled.carbohydrates),
-          fat: scaled.fat === undefined ? '' : String(scaled.fat),
+          kcal: manualNutritionFields.has('kcal') ? current.kcal : scaled.kcal === undefined ? '' : String(scaled.kcal),
+          protein: manualNutritionFields.has('protein') ? current.protein : scaled.protein === undefined ? '' : String(scaled.protein),
+          fiber: manualNutritionFields.has('fiber') ? current.fiber : scaled.fiber === undefined ? '' : String(scaled.fiber),
+          salt: manualNutritionFields.has('salt') ? current.salt : scaled.salt === undefined ? '' : String(scaled.salt),
+          carbohydrates: manualNutritionFields.has('carbohydrates') ? current.carbohydrates : scaled.carbohydrates === undefined ? '' : String(scaled.carbohydrates),
+          fat: manualNutritionFields.has('fat') ? current.fat : scaled.fat === undefined ? '' : String(scaled.fat),
         }))
         return
       }
@@ -212,6 +238,9 @@ function App() {
   }
 
   const openDialog = () => {
+    setTemplateEditingId(null)
+    setLoadedNutritionFields(new Set())
+    setManualNutritionFields(new Set())
     setForm(emptyForm)
     setSelectedTemplateId(null)
     setEditingEntryId(null)
@@ -220,7 +249,16 @@ function App() {
 
   const openEditDialog = (food: FoodEntry) => {
     setEditingEntryId(food.id)
-    setSelectedTemplateId(null)
+    setTemplateEditingId(null)
+    setSelectedTemplateId(food.templateId ?? null)
+    setManualNutritionFields(new Set(Object.keys(food.overriddenNutrition ?? {}) as NutritionField[]))
+    const linkedTemplate = templates.find((template) => template.id === food.templateId)
+    setLoadedNutritionFields(linkedTemplate
+      ? new Set(Object.entries(linkedTemplate.nutrition)
+          .filter(([, value]) => value !== undefined)
+          .map(([key]) => key as NutritionField)
+          .filter((field) => food.overriddenNutrition?.[field] === undefined))
+      : new Set())
     setForm({
       name: food.name,
       quantity: String(food.quantity),
@@ -237,8 +275,9 @@ function App() {
 
   const closeDialog = () => {
     setIsDialogOpen(false)
-    setEditingEntryId(null)
-    setShowNameSuggestions(false)
+    setTemplateEditingId(null)
+    setLoadedNutritionFields(new Set())
+    setManualNutritionFields(new Set())
   }
 
   const deleteFood = (foodId: string) => {
@@ -248,6 +287,44 @@ function App() {
   const optionalNumber = (value: string) => {
     if (value.trim() === '') return undefined
     return Number(value)
+  }
+
+  const updateNutritionField = (field: NutritionField, value: string) => {
+    setForm((current) => ({ ...current, [field]: value }))
+    setLoadedNutritionFields((current) => {
+      const next = new Set(current)
+      next.delete(field)
+      return next
+    })
+    setManualNutritionFields((current) => {
+      const next = new Set(current)
+      next.add(field)
+      return next
+    })
+  }
+
+  const openTemplateEditor = (template: FoodTemplate) => {
+    setTemplateEditingId(template.id)
+    setEditingEntryId(null)
+    setSelectedTemplateId(template.id)
+    setLoadedNutritionFields(new Set(Object.entries(template.nutrition)
+      .filter(([, value]) => value !== undefined)
+      .map(([key]) => key as NutritionField)))
+    setManualNutritionFields(new Set())
+    setShowNameSuggestions(false)
+    setIsTemplatesOpen(false)
+    setForm({
+      name: template.name,
+      quantity: String(template.baseQuantity),
+      unit: template.baseUnit,
+      kcal: template.nutrition.kcal === undefined ? '' : String(template.nutrition.kcal),
+      protein: template.nutrition.protein === undefined ? '' : String(template.nutrition.protein),
+      fiber: template.nutrition.fiber === undefined ? '' : String(template.nutrition.fiber),
+      salt: template.nutrition.salt === undefined ? '' : String(template.nutrition.salt),
+      carbohydrates: template.nutrition.carbohydrates === undefined ? '' : String(template.nutrition.carbohydrates),
+      fat: template.nutrition.fat === undefined ? '' : String(template.nutrition.fat),
+    })
+    setIsDialogOpen(true)
   }
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -266,29 +343,91 @@ function App() {
       fat: optionalNumber(form.fat),
     }
 
-    if (editingEntryId) {
-      const updatedFoods = foods.map((food) => food.id === editingEntryId
-        ? { ...food, name: form.name.trim(), quantity, unit, nutrition }
-        : food,
+    if (templateEditingId) {
+      const nextTemplate: FoodTemplate = {
+        id: templateEditingId,
+        name: form.name.trim(),
+        normalizedName: normalizeName(form.name),
+        baseQuantity: quantity,
+        baseUnit: unit,
+        nutrition,
+        updatedAt: new Date().toISOString(),
+      }
+
+      const nextTemplates = templates.map((template) =>
+        template.id === templateEditingId ? nextTemplate : template,
       )
+      setTemplates(nextTemplates)
+      localStorage.setItem(TEMPLATE_KEY, JSON.stringify(nextTemplates))
+
+      const previousTemplate = templates.find((template) => template.id === templateEditingId)
+
+      const updatedFoods = foods.map((food) => {
+        const usesTemplate = food.templateId === templateEditingId
+          || (previousTemplate
+            && normalizeName(food.name) === previousTemplate.normalizedName
+            && normalizeName(food.unit) === normalizeName(previousTemplate.baseUnit))
+        if (!usesTemplate) return food
+
+        const ratio = food.quantity / quantity
+        const scaledTemplate = scaleNutrition(nutrition, ratio)
+        const overrides = food.overriddenNutrition ?? {}
+        const nextNutrition: NutritionValues = {
+          kcal: overrides.kcal !== undefined ? overrides.kcal : scaledTemplate.kcal,
+          protein: overrides.protein !== undefined ? overrides.protein : scaledTemplate.protein,
+          fiber: overrides.fiber !== undefined ? overrides.fiber : scaledTemplate.fiber,
+          salt: overrides.salt !== undefined ? overrides.salt : scaledTemplate.salt,
+          carbohydrates: overrides.carbohydrates !== undefined ? overrides.carbohydrates : scaledTemplate.carbohydrates,
+          fat: overrides.fat !== undefined ? overrides.fat : scaledTemplate.fat,
+        }
+        return {
+          ...food,
+          name: nextTemplate.name,
+          unit: nextTemplate.baseUnit,
+          templateId: templateEditingId,
+          nutrition: nextNutrition,
+        }
+      })
       saveFoods(updatedFoods)
       closeDialog()
       return
     }
 
-    const newFood: FoodEntry = {
-      id: crypto.randomUUID(),
-      eatenAt: selectedDate,
-      name: form.name.trim(),
-      quantity,
-      unit,
-      nutrition,
+    if (editingEntryId) {
+      const updatedFoods = foods.map((food) => {
+        if (food.id !== editingEntryId) return food
+
+        const overriddenNutrition = { ...(food.overriddenNutrition ?? {}) }
+        manualNutritionFields.forEach((field) => {
+          overriddenNutrition[field] = optionalNumber(form[field])
+        })
+
+        return {
+          ...food,
+          name: form.name.trim(),
+          quantity,
+          unit,
+          nutrition,
+          overriddenNutrition,
+        }
+      })
+      saveFoods(updatedFoods)
+      closeDialog()
+      return
     }
+
+    const overriddenNutrition: Partial<Record<NutritionField, number>> = {}
+    manualNutritionFields.forEach((field) => {
+      const value = optionalNumber(form[field])
+      if (value !== undefined) overriddenNutrition[field] = value
+    })
 
     const existingTemplate = templates.find((template) =>
       template.normalizedName === normalizeName(form.name)
       && normalizeName(template.baseUnit) === normalizeName(unit),
     )
+
+    let linkedTemplateId = selectedTemplateId ?? existingTemplate?.id
 
     if (!selectedTemplateId && !existingTemplate) {
       const template: FoodTemplate = {
@@ -300,9 +439,21 @@ function App() {
         nutrition,
         updatedAt: new Date().toISOString(),
       }
+      linkedTemplateId = template.id
       const nextTemplates = [template, ...templates]
       setTemplates(nextTemplates)
       localStorage.setItem(TEMPLATE_KEY, JSON.stringify(nextTemplates))
+    }
+
+    const newFood: FoodEntry = {
+      id: crypto.randomUUID(),
+      eatenAt: selectedDate,
+      name: form.name.trim(),
+      quantity,
+      unit,
+      templateId: linkedTemplateId,
+      overriddenNutrition,
+      nutrition,
     }
 
     saveFoods([newFood, ...foods])
@@ -354,6 +505,12 @@ function App() {
     }))
   }
 
+  const nutritionFieldClass = (field: NutritionField) => {
+    if (manualNutritionFields.has(field)) return ' nutrition-manual'
+    if (loadedNutritionFields.has(field)) return ' nutrition-template'
+    return ''
+  }
+
   const selectedDateObject = parseDateKey(selectedDate)
   const previousDate = shiftDate(selectedDate, -1)
   const nextDate = shiftDate(selectedDate, 1)
@@ -388,6 +545,11 @@ function App() {
       input.click()
     }
   }
+
+  const templateSearchQuery = normalizeName(templateSearch)
+  const filteredTemplates = templateSearchQuery
+    ? templates.filter((template) => template.normalizedName.includes(templateSearchQuery))
+    : templates
 
   return (
     <main className="app-shell">
@@ -485,6 +647,63 @@ function App() {
         </button>
       </div>
 
+      <button
+        className="templates-button"
+        type="button"
+        onClick={() => {
+          setIsTemplatesOpen(true)
+          setTemplateSearch('')
+        }}
+        aria-label="Abrir plantillas de comidas"
+      >
+        <span aria-hidden="true">🍽️</span>
+      </button>
+
+      {isTemplatesOpen && (
+        <>
+          <button
+            className="template-drawer-backdrop"
+            type="button"
+            aria-label="Cerrar plantillas"
+            onClick={() => setIsTemplatesOpen(false)}
+          />
+          <aside className="template-drawer" aria-label="Plantillas de comidas">
+            <div className="template-drawer-heading">
+              <h2>Comidas</h2>
+              <button type="button" onClick={() => setIsTemplatesOpen(false)} aria-label="Cerrar">×</button>
+            </div>
+            <div className="template-search">
+              <label className="template-search">
+                <span>Buscar por nombre</span>
+                <input
+                  type="search"
+                  value={templateSearch}
+                  onChange={(event) => setTemplateSearch(event.target.value)}
+                  placeholder="Ej. Pizza"
+                />
+              </label>
+            </div>
+            <div className="template-list">
+              {templates.length === 0 ? (
+                <p className="template-empty">Todavía no hay plantillas guardadas</p>
+              ) : filteredTemplates.length === 0 ? (
+                <p className="template-empty">No se encontraron plantillas</p>
+              ) : filteredTemplates.map((template) => (
+                <button
+                  className="template-card"
+                  type="button"
+                  key={template.id}
+                  onClick={() => openTemplateEditor(template)}
+                >
+                  <strong>{template.name}</strong>
+                  <span>{template.baseQuantity} {template.baseUnit}</span>
+                </button>
+              ))}
+            </div>
+          </aside>
+        </>
+      )}
+
       {isDialogOpen && (
         <div className="dialog-backdrop" role="presentation" onMouseDown={closeDialog}>
           <section
@@ -580,32 +799,32 @@ function App() {
                 <div className="nutrition-grid">
                   <label className="field">
                     <span>Kcal</span>
-                    <input type="number" inputMode="decimal" min="0" step="any" value={form.kcal} onChange={(event) => updateField('kcal', event.target.value)} placeholder="0" />
+                    <input className={nutritionFieldClass('kcal')} type="number" inputMode="decimal" min="0" step="any" value={form.kcal} onChange={(event) => updateNutritionField('kcal', event.target.value)} placeholder="0" />
                   </label>
                   <label className="field">
                     <span>Proteína</span>
-                    <input type="number" inputMode="decimal" min="0" step="any" value={form.protein} onChange={(event) => updateField('protein', event.target.value)} placeholder="0 g" />
+                    <input className={nutritionFieldClass('protein')} type="number" inputMode="decimal" min="0" step="any" value={form.protein} onChange={(event) => updateNutritionField('protein', event.target.value)} placeholder="0 g" />
                   </label>
                   <label className="field">
                     <span>Fibra</span>
-                    <input type="number" inputMode="decimal" min="0" step="any" value={form.fiber} onChange={(event) => updateField('fiber', event.target.value)} placeholder="0 g" />
+                    <input className={nutritionFieldClass('fiber')} type="number" inputMode="decimal" min="0" step="any" value={form.fiber} onChange={(event) => updateNutritionField('fiber', event.target.value)} placeholder="0 g" />
                   </label>
                   <label className="field">
                     <span>Sal</span>
-                    <input type="number" inputMode="decimal" min="0" step="any" value={form.salt} onChange={(event) => updateField('salt', event.target.value)} placeholder="0 g" />
+                    <input className={nutritionFieldClass('salt')} type="number" inputMode="decimal" min="0" step="any" value={form.salt} onChange={(event) => updateNutritionField('salt', event.target.value)} placeholder="0 g" />
                   </label>
                   <label className="field">
                     <span>Hidratos de carbono</span>
-                    <input type="number" inputMode="decimal" min="0" step="any" value={form.carbohydrates} onChange={(event) => updateField('carbohydrates', event.target.value)} placeholder="0 g" />
+                    <input className={nutritionFieldClass('carbohydrates')} type="number" inputMode="decimal" min="0" step="any" value={form.carbohydrates} onChange={(event) => updateNutritionField('carbohydrates', event.target.value)} placeholder="0 g" />
                   </label>
                   <label className="field">
                     <span>Grasas</span>
-                    <input type="number" inputMode="decimal" min="0" step="any" value={form.fat} onChange={(event) => updateField('fat', event.target.value)} placeholder="0 g" />
+                    <input className={nutritionFieldClass('fat')} type="number" inputMode="decimal" min="0" step="any" value={form.fat} onChange={(event) => updateNutritionField('fat', event.target.value)} placeholder="0 g" />
                   </label>
                 </div>
               </fieldset>
 
-              <button className="submit-button" type="submit">{editingEntryId ? 'Guardar cambios' : 'Añadir'}</button>
+              <button className="submit-button" type="submit">{templateEditingId ? 'Actualizar plantilla' : editingEntryId ? 'Guardar cambios' : 'Añadir'}</button>
             </form>
           </section>
         </div>
