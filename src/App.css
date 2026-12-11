@@ -680,6 +680,28 @@
   font-size: 12px;
 }
 
+.food-card-actions {
+  display: grid;
+  grid-template-columns: auto;
+  justify-items: end;
+  gap: 6px;
+}
+
+.food-card-actions button {
+  border: 0;
+  border-radius: 7px;
+  padding: 5px 7px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.food-card-actions button:hover {
+  background: var(--surface-muted);
+  color: var(--text-strong);
+}
+
 .quantity-row {
   grid-template-columns: 1fr 1.35fr;
   gap: 12px;
