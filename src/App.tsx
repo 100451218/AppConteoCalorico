@@ -141,6 +141,8 @@ function App() {
   const calendarInputRef = useRef<HTMLInputElement>(null)
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [form, setForm] = useState(emptyForm)
+  const [isCalculatorMode, setIsCalculatorMode] = useState(false)
+  const [calculatorOriginalForm, setCalculatorOriginalForm] = useState<typeof emptyForm | null>(null)
 
   useEffect(() => {
     if (!isDialogOpen) return
@@ -213,7 +215,7 @@ function App() {
       setShowNameSuggestions(false)
     }
 
-    if (field === 'quantity' && selectedTemplateId) {
+    if (field === 'quantity' && selectedTemplateId && !isCalculatorMode) {
       const template = templates.find((item) => item.id === selectedTemplateId)
       const quantity = Number(value)
 
@@ -241,6 +243,8 @@ function App() {
     setTemplateEditingId(null)
     setLoadedNutritionFields(new Set())
     setManualNutritionFields(new Set())
+    setIsCalculatorMode(false)
+    setCalculatorOriginalForm(null)
     setForm(emptyForm)
     setSelectedTemplateId(null)
     setEditingEntryId(null)
@@ -274,7 +278,12 @@ function App() {
   }
 
   const closeDialog = () => {
+    if (isCalculatorMode && calculatorOriginalForm) {
+      setForm(calculatorOriginalForm)
+    }
     setIsDialogOpen(false)
+    setIsCalculatorMode(false)
+    setCalculatorOriginalForm(null)
     setTemplateEditingId(null)
     setLoadedNutritionFields(new Set())
     setManualNutritionFields(new Set())
@@ -287,6 +296,35 @@ function App() {
   const optionalNumber = (value: string) => {
     if (value.trim() === '') return undefined
     return Number(value)
+  }
+
+  const startCalculator = () => {
+    const quantity = Number(form.quantity)
+    const unit = form.unit.trim()
+    if (!unit || !Number.isFinite(quantity) || quantity <= 0) return
+
+    setCalculatorOriginalForm({ ...form })
+    setIsCalculatorMode(true)
+    setLoadedNutritionFields(new Set())
+    setManualNutritionFields(new Set())
+    setForm((current) => ({
+      ...current,
+      quantity: '',
+      kcal: '',
+      protein: '',
+      fiber: '',
+      salt: '',
+      carbohydrates: '',
+      fat: '',
+    }))
+  }
+
+  const cancelCalculator = () => {
+    if (calculatorOriginalForm) {
+      setForm(calculatorOriginalForm)
+    }
+    setIsCalculatorMode(false)
+    setCalculatorOriginalForm(null)
   }
 
   const updateNutritionField = (field: NutritionField, value: string) => {
@@ -330,11 +368,17 @@ function App() {
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
 
-    const quantity = Number(form.quantity)
-    if (!form.name.trim() || !form.quantity.trim() || !Number.isFinite(quantity) || quantity <= 0) return
+    const standardQuantity = Number(form.quantity)
+    const originalQuantity = calculatorOriginalForm ? Number(calculatorOriginalForm.quantity) : standardQuantity
+    const quantity = isCalculatorMode ? originalQuantity : standardQuantity
+    const unit = isCalculatorMode && calculatorOriginalForm
+      ? calculatorOriginalForm.unit.trim() || 'Unidad'
+      : form.unit.trim() || 'Unidad'
 
-    const unit = form.unit.trim() || 'Unidad'
-    const nutrition: NutritionValues = {
+    if (!form.name.trim() || !form.quantity.trim() || !Number.isFinite(quantity) || quantity <= 0) return
+    if (isCalculatorMode && (!calculatorOriginalForm || !Number.isFinite(standardQuantity) || standardQuantity <= 0)) return
+
+    const standardNutrition: NutritionValues = {
       kcal: optionalNumber(form.kcal),
       protein: optionalNumber(form.protein),
       fiber: optionalNumber(form.fiber),
@@ -342,6 +386,9 @@ function App() {
       carbohydrates: optionalNumber(form.carbohydrates),
       fat: optionalNumber(form.fat),
     }
+    const nutrition = isCalculatorMode
+      ? scaleNutrition(standardNutrition, quantity / standardQuantity)
+      : standardNutrition
 
     if (templateEditingId) {
       const nextTemplate: FoodTemplate = {
@@ -399,7 +446,7 @@ function App() {
 
         const overriddenNutrition = { ...(food.overriddenNutrition ?? {}) }
         manualNutritionFields.forEach((field) => {
-          overriddenNutrition[field] = optionalNumber(form[field])
+          overriddenNutrition[field] = nutrition[field]
         })
 
         return {
@@ -418,7 +465,7 @@ function App() {
 
     const overriddenNutrition: Partial<Record<NutritionField, number>> = {}
     manualNutritionFields.forEach((field) => {
-      const value = optionalNumber(form[field])
+      const value = nutrition[field]
       if (value !== undefined) overriddenNutrition[field] = value
     })
 
@@ -551,6 +598,9 @@ function App() {
   const filteredTemplates = templateSearchQuery
     ? templates.filter((template) => template.normalizedName.includes(templateSearchQuery))
     : templates
+  const canStartCalculator = Number(form.quantity) > 0
+    && Number.isFinite(Number(form.quantity))
+    && Boolean(form.unit.trim())
 
   return (
     <main className="app-shell">
@@ -711,7 +761,7 @@ function App() {
       {isDialogOpen && (
         <div className="dialog-backdrop" role="presentation" onMouseDown={closeDialog}>
           <section
-            className="food-dialog"
+            className={`food-dialog${isCalculatorMode ? ' calculator-active' : ''}`}
             role="dialog"
             aria-modal="true"
             aria-labelledby="dialog-title"
@@ -719,8 +769,12 @@ function App() {
           >
             <div className="dialog-heading">
               <div>
-                <p className="eyebrow">{editingEntryId ? 'Modificar entrada' : 'Nueva entrada'}</p>
-                <h2 id="dialog-title">{editingEntryId ? 'Editar alimento' : 'Añadir alimento'}</h2>
+                <p className="eyebrow">
+                  {templateEditingId ? 'Modificar plantilla' : editingEntryId ? 'Modificar entrada' : 'Nueva entrada'}
+                </p>
+                <h2 id="dialog-title">
+                  {templateEditingId ? 'Editar plantilla' : editingEntryId ? 'Editar alimento' : 'Añadir alimento'}
+                </h2>
               </div>
               <button className="close-button" type="button" onClick={closeDialog} aria-label="Cerrar">
                 ×
@@ -764,7 +818,7 @@ function App() {
 
               <div className="quantity-row">
                 <label className="field">
-                  <span>Cantidad</span>
+                  <span>{isCalculatorMode ? 'Cantidad estándar' : 'Cantidad'}</span>
                   <input
                     type="number"
                     inputMode="decimal"
@@ -784,6 +838,7 @@ function App() {
                     list="common-units"
                     type="text"
                     value={form.unit}
+                    readOnly={isCalculatorMode}
                     onChange={(event) => updateField('unit', event.target.value)}
                     placeholder="Unidades"
                   />
@@ -797,6 +852,17 @@ function App() {
                   </datalist>
                 </label>
               </div>
+
+              {!templateEditingId && (
+                <button
+                  className={`calculator-button${isCalculatorMode ? ' calculator-button-active' : ''}`}
+                  type="button"
+                  disabled={!isCalculatorMode && !canStartCalculator}
+                  onClick={isCalculatorMode ? cancelCalculator : startCalculator}
+                >
+                  {isCalculatorMode ? 'Cancelar cálculo' : 'Calcular'}
+                </button>
+              )}
 
               <fieldset className="nutrition-section">
                 <legend>Información nutricional <span>Opcional</span></legend>
@@ -828,7 +894,9 @@ function App() {
                 </div>
               </fieldset>
 
-              <button className="submit-button" type="submit">{templateEditingId ? 'Actualizar plantilla' : editingEntryId ? 'Guardar cambios' : 'Añadir'}</button>
+              <button className="submit-button" type="submit">
+                {isCalculatorMode ? 'Calcular' : templateEditingId ? 'Actualizar plantilla' : editingEntryId ? 'Guardar cambios' : 'Añadir'}
+              </button>
             </form>
           </section>
         </div>

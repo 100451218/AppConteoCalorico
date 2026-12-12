@@ -329,6 +329,12 @@
   padding: 22px;
   background: var(--surface);
   box-shadow: 0 20px 60px rgba(16, 32, 22, 0.25);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.food-dialog.calculator-active {
+  border: 2px solid #4c9b68;
+  box-shadow: 0 20px 60px rgba(16, 32, 22, 0.25), 0 0 0 5px rgba(76, 155, 104, 0.14);
 }
 
 .dialog-heading {
@@ -416,6 +422,38 @@
 .field input:focus {
   border-color: var(--green);
   box-shadow: 0 0 0 3px var(--green-focus);
+}
+
+.calculator-button {
+  width: fit-content;
+  height: 38px;
+  border: 1px solid #9cc5b0;
+  border-radius: 10px;
+  padding: 0 14px;
+  background: #f1f8f4;
+  color: var(--green-dark);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.calculator-button.calculator-button-active {
+  border-color: var(--green);
+  background: var(--green);
+  color: #fff;
+  box-shadow: 0 0 0 3px var(--green-focus);
+}
+
+.calculator-button:hover:not(:disabled) {
+  background: var(--green-soft);
+}
+
+.calculator-button:disabled {
+  border-color: var(--border);
+  background: var(--surface-muted);
+  color: #9aa39e;
+  cursor: not-allowed;
 }
 
 .nutrition-section {
