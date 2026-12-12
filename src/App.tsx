@@ -37,6 +37,22 @@ type FoodEntry = {
 const STORAGE_KEY = 'conteo-calorico-foods'
 const TEMPLATE_KEY = 'conteo-calorico-food-templates'
 const GOAL_KEY = 'conteo-calorico-goal'
+const NUTRIENT_GOALS_KEY = 'conteo-calorico-nutrient-goals'
+const WATER_KEY = 'conteo-calorico-water'
+
+type NutrientGoals = {
+  protein: number
+  carbohydrates: number
+  fat: number
+  water: number
+}
+
+const defaultNutrientGoals: NutrientGoals = {
+  protein: 100,
+  carbohydrates: 250,
+  fat: 70,
+  water: 2000,
+}
 
 const emptyForm = {
   name: '',
@@ -125,6 +141,30 @@ function loadTemplates(): FoodTemplate[] {
   }
 }
 
+function loadNutrientGoals(): NutrientGoals {
+  const savedGoals = localStorage.getItem(NUTRIENT_GOALS_KEY)
+  if (!savedGoals) return defaultNutrientGoals
+
+  try {
+    return { ...defaultNutrientGoals, ...(JSON.parse(savedGoals) as Partial<NutrientGoals>) }
+  } catch {
+    localStorage.removeItem(NUTRIENT_GOALS_KEY)
+    return defaultNutrientGoals
+  }
+}
+
+function loadWaterByDate(): Record<string, number> {
+  const savedWater = localStorage.getItem(WATER_KEY)
+  if (!savedWater) return {}
+
+  try {
+    return JSON.parse(savedWater) as Record<string, number>
+  } catch {
+    localStorage.removeItem(WATER_KEY)
+    return {}
+  }
+}
+
 function App() {
   const [foods, setFoods] = useState<FoodEntry[]>(loadFoods)
   const [templates, setTemplates] = useState<FoodTemplate[]>(loadTemplates)
@@ -138,6 +178,11 @@ function App() {
   const [manualNutritionFields, setManualNutritionFields] = useState<Set<NutritionField>>(new Set())
   const [selectedDate, setSelectedDate] = useState(() => toDateKey(new Date()))
   const [calorieGoal, setCalorieGoal] = useState(() => Number(localStorage.getItem(GOAL_KEY)) || 2000)
+  const [nutrientGoals, setNutrientGoals] = useState<NutrientGoals>(loadNutrientGoals)
+  const [waterByDate, setWaterByDate] = useState<Record<string, number>>(loadWaterByDate)
+  const [areDetailsOpen, setAreDetailsOpen] = useState(false)
+  const [isWaterMenuOpen, setIsWaterMenuOpen] = useState(false)
+  const [waterAmount, setWaterAmount] = useState('')
   const calendarInputRef = useRef<HTMLInputElement>(null)
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [form, setForm] = useState(emptyForm)
@@ -531,6 +576,31 @@ function App() {
     localStorage.setItem(GOAL_KEY, String(nextGoal))
   }
 
+  const updateNutrientGoal = (field: keyof NutrientGoals, value: string) => {
+    const nextGoal = Number(value)
+    if (!Number.isFinite(nextGoal) || nextGoal < 0) return
+
+    const nextGoals = { ...nutrientGoals, [field]: nextGoal }
+    setNutrientGoals(nextGoals)
+    localStorage.setItem(NUTRIENT_GOALS_KEY, JSON.stringify(nextGoals))
+  }
+
+  const updateWater = (amount: number) => {
+    const nextWater = Math.max(0, (waterByDate[selectedDate] ?? 0) + amount)
+    const nextWaterByDate = { ...waterByDate, [selectedDate]: nextWater }
+    setWaterByDate(nextWaterByDate)
+    localStorage.setItem(WATER_KEY, JSON.stringify(nextWaterByDate))
+  }
+
+  const addWaterFromMenu = () => {
+    const amount = Number(waterAmount)
+    if (!Number.isFinite(amount) || amount <= 0) return
+
+    updateWater(amount)
+    setWaterAmount('')
+    setIsWaterMenuOpen(false)
+  }
+
   const selectTemplate = (template: FoodTemplate) => {
     setSelectedTemplateId(template.id)
     setShowNameSuggestions(false)
@@ -563,9 +633,14 @@ function App() {
   const nextDate = shiftDate(selectedDate, 1)
   const dayFoods = foods.filter((food) => food.eatenAt === selectedDate)
   const totalKcal = dayFoods.reduce((total, food) => total + (food.nutrition.kcal ?? 0), 0)
+  const totalProtein = dayFoods.reduce((total, food) => total + (food.nutrition.protein ?? 0), 0)
+  const totalCarbohydrates = dayFoods.reduce((total, food) => total + (food.nutrition.carbohydrates ?? 0), 0)
+  const totalFat = dayFoods.reduce((total, food) => total + (food.nutrition.fat ?? 0), 0)
+  const waterMl = waterByDate[selectedDate] ?? 0
   const hasUnknownKcal = dayFoods.some((food) => food.nutrition.kcal === undefined)
   const progressWidth = calorieGoal > 0 ? Math.min(100, (totalKcal / calorieGoal) * 100) : 0
   const isCalorieGoalExceeded = calorieGoal > 0 && totalKcal > calorieGoal
+  const progressFor = (current: number, goal: number) => goal > 0 ? Math.min(100, (current / goal) * 100) : 0
   const monthLabel = new Intl.DateTimeFormat('es-ES', { month: 'long' }).format(selectedDateObject)
   const weekdayLabel = new Intl.DateTimeFormat('es-ES', { weekday: 'long' }).format(selectedDateObject)
   const previousLabel = parseDateKey(previousDate)
@@ -606,34 +681,102 @@ function App() {
     <main className="app-shell">
 
       <section className="calorie-section" aria-label="Conteo calórico del día">
-        <strong className="calorie-consumed">
-          {formatNumber(totalKcal)}{hasUnknownKcal ? ' ?' : ''}
-        </strong>
+        <div className="calorie-summary">
+          <strong className="calorie-consumed">
+            {formatNumber(totalKcal)}{hasUnknownKcal ? ' ?' : ''}
+          </strong>
 
-        <div
-          className={`progress-track`}
-          role="progressbar"
-          aria-label="Calorías consumidas"
-          aria-valuemin={0}
-          aria-valuemax={calorieGoal > 0 ? calorieGoal : undefined}
-          aria-valuenow={Math.round(totalKcal)}
-        >
           <div
-            className={`progress-fill${isCalorieGoalExceeded ? ' progress-fill-exceeded' : ''}`}
-            style={{ width: `${progressWidth}%` }}
+            className="progress-track"
+            role="progressbar"
+            aria-label="Calorías consumidas"
+            aria-valuemin={0}
+            aria-valuemax={calorieGoal > 0 ? calorieGoal : undefined}
+            aria-valuenow={Math.round(totalKcal)}
+          >
+            <div
+              className={`progress-fill${isCalorieGoalExceeded ? ' progress-fill-exceeded' : ''}`}
+              style={{ width: `${progressWidth}%` }}
+            />
+          </div>
+
+          <input
+            className="calorie-goal"
+            type="number"
+            inputMode="numeric"
+            min="0"
+            step="1"
+            value={calorieGoal}
+            onChange={(event) => updateCalorieGoal(event.target.value)}
+            aria-label="Cantidad objetivo de calorías"
           />
+
+          <button
+            className="details-toggle"
+            type="button"
+            onClick={() => setAreDetailsOpen((open) => !open)}
+            aria-expanded={areDetailsOpen}
+            aria-label={areDetailsOpen ? 'Ocultar detalles nutricionales' : 'Ver detalles nutricionales'}
+          >
+            {areDetailsOpen ? '⌃' : '⌄'}
+          </button>
         </div>
 
-        <input
-          className="calorie-goal"
-          type="number"
-          inputMode="numeric"
-          min="0"
-          step="1"
-          value={calorieGoal}
-          onChange={(event) => updateCalorieGoal(event.target.value)}
-          aria-label="Cantidad objetivo de calorías"
-        />
+        {!areDetailsOpen && (
+          <div className="compact-water-counter">
+            <span>Agua</span>
+            <div
+              className="compact-water-progress"
+              role="progressbar"
+              aria-label="Agua consumida"
+              aria-valuenow={waterMl}
+              aria-valuemax={nutrientGoals.water}
+            >
+              <div style={{ width: `${progressFor(waterMl, nutrientGoals.water)}%` }} />
+            </div>
+            <strong>{formatNumber(waterMl)} / {formatNumber(nutrientGoals.water)} ml</strong>
+          </div>
+        )}
+
+        {areDetailsOpen && (
+          <div className="nutrition-details">
+            <div className="detail-row">
+              <span>Proteína</span>
+              <div className="detail-progress" role="progressbar" aria-label="Proteína consumida" aria-valuenow={Math.round(totalProtein)} aria-valuemax={nutrientGoals.protein}>
+                <div style={{ width: `${progressFor(totalProtein, nutrientGoals.protein)}%` }} />
+              </div>
+              <strong>{formatNumber(totalProtein)} g</strong>
+              <input type="number" min="0" value={nutrientGoals.protein} onChange={(event) => updateNutrientGoal('protein', event.target.value)} aria-label="Objetivo de proteína" />
+            </div>
+
+            <div className="detail-row">
+              <span>Hidratos</span>
+              <div className="detail-progress" role="progressbar" aria-label="Hidratos consumidos" aria-valuenow={Math.round(totalCarbohydrates)} aria-valuemax={nutrientGoals.carbohydrates}>
+                <div style={{ width: `${progressFor(totalCarbohydrates, nutrientGoals.carbohydrates)}%` }} />
+              </div>
+              <strong>{formatNumber(totalCarbohydrates)} g</strong>
+              <input type="number" min="0" value={nutrientGoals.carbohydrates} onChange={(event) => updateNutrientGoal('carbohydrates', event.target.value)} aria-label="Objetivo de hidratos" />
+            </div>
+
+            <div className="detail-row">
+              <span>Grasas</span>
+              <div className="detail-progress" role="progressbar" aria-label="Grasas consumidas" aria-valuenow={Math.round(totalFat)} aria-valuemax={nutrientGoals.fat}>
+                <div style={{ width: `${progressFor(totalFat, nutrientGoals.fat)}%` }} />
+              </div>
+              <strong>{formatNumber(totalFat)} g</strong>
+              <input type="number" min="0" value={nutrientGoals.fat} onChange={(event) => updateNutrientGoal('fat', event.target.value)} aria-label="Objetivo de grasas" />
+            </div>
+
+            <div className="detail-row water-row">
+              <span>Agua</span>
+              <div className="detail-progress water-progress" role="progressbar" aria-label="Agua consumida" aria-valuenow={waterMl} aria-valuemax={nutrientGoals.water}>
+                <div style={{ width: `${progressFor(waterMl, nutrientGoals.water)}%` }} />
+              </div>
+              <strong>{formatNumber(waterMl)} ml</strong>
+              <input type="number" min="0" value={nutrientGoals.water} onChange={(event) => updateNutrientGoal('water', event.target.value)} aria-label="Objetivo de agua" />
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="date-section" aria-label="Selector de día">
@@ -699,6 +842,37 @@ function App() {
         <button className="add-button" type="button" onClick={openDialog} aria-label="Añadir alimento">
           <span aria-hidden="true">+</span>
         </button>
+        <button
+          className="water-add-button"
+          type="button"
+          onClick={() => {
+            setWaterAmount('')
+            setIsWaterMenuOpen(true)
+          }}
+          aria-label="Añadir agua"
+        >
+          <span aria-hidden="true">+</span>
+        </button>
+
+        {isWaterMenuOpen && (
+          <input
+            className="water-amount-menu"
+            type="number"
+            inputMode="numeric"
+            min="1"
+            step="1"
+            value={waterAmount}
+            onChange={(event) => setWaterAmount(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') addWaterFromMenu()
+              if (event.key === 'Escape') setIsWaterMenuOpen(false)
+            }}
+            onBlur={() => setIsWaterMenuOpen(false)}
+            placeholder="Cantidad en ml"
+            aria-label="Cantidad de agua en mililitros"
+            autoFocus
+          />
+        )}
       </div>
 
       <button
